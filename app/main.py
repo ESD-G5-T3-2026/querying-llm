@@ -14,14 +14,13 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
 
 
-def canonicalise_event_ids(event_ids: List[str]) -> List[str]:
-    cleaned: List[str] = []
+def canonicalise_event_ids(event_ids: List[int]) -> List[int]:
+    cleaned: List[int] = []
     seen = set()
     for value in event_ids:
         if value is None:
             continue
-        value = value.strip()
-        if not value or value in seen:
+        if value in seen:
             continue
         seen.add(value)
         cleaned.append(value)
@@ -30,17 +29,19 @@ def canonicalise_event_ids(event_ids: List[str]) -> List[str]:
 
 
 class SummaryGenerateRequest(BaseModel):
-    clubId: str = Field(min_length=1)
-    eventIds: List[str] = Field(min_length=1)
+    clubId: int = Field(gt=0)
+    eventIds: List[int] = Field(min_length=1)
     insights: List[Dict[str, Any]] = Field(default_factory=list)
     # promptId removed - using internal configuration
 
-    @field_validator('clubId')
+    @field_validator('eventIds')
     @classmethod
-    def trim_required(cls, value: str) -> str:
-        value = value.strip()
+    def validate_event_ids(cls, value: List[int]) -> List[int]:
         if not value:
-            raise ValueError('must be non-blank')
+            raise ValueError('must contain at least one event ID')
+        for event_id in value:
+            if event_id <= 0:
+                raise ValueError('all event IDs must be positive integers')
         return value
 
 
@@ -49,8 +50,8 @@ class SummaryGenerateResponse(BaseModel):
     # promptIdUsed removed - internal detail
     modelName: str
     temperature: float
-    clubId: str
-    eventIds: List[str]
+    clubId: int
+    eventIds: List[int]
     insightCount: int
     generatedAt: str
 
@@ -86,15 +87,16 @@ async def fetch_prompt(client: httpx.AsyncClient, prompt_id: str) -> Dict[str, A
     return response.json()
 
 
-def build_user_prompt(club_id: str, event_ids: List[str], insights: List[Dict[str, Any]]) -> str:
+def build_user_prompt(club_id: int, event_ids: List[int], insights: List[Dict[str, Any]]) -> str:
     instruction = (
         'Using only the supplied insights, produce a concise summary of the most important themes, '
         'issues, and actionable follow-ups. Do not invent facts. If evidence is mixed, say so.'
     )
     insights_json = json.dumps(insights, ensure_ascii=False, indent=2)
+    event_ids_str = ", ".join(str(event_id) for event_id in event_ids)
     return (
         f'Club ID: {club_id}\n'
-        f'Event IDs: {", ".join(event_ids)}\n'
+        f'Event IDs: {event_ids_str}\n'
         f'{instruction}\n\n'
         f'Insights JSON:\n{insights_json}'
     )
@@ -142,7 +144,7 @@ def get_current_prompt_id() -> CurrentPromptResponse:
 async def summarise(payload: SummaryGenerateRequest) -> SummaryGenerateResponse:
     event_ids = canonicalise_event_ids(payload.eventIds)
     if not event_ids:
-        raise HTTPException(status_code=400, detail='eventIds must contain at least one non-blank value')
+        raise HTTPException(status_code=400, detail='eventIds must contain at least one positive integer')
 
     insights = payload.insights
     # Use internal prompt configuration instead of request parameter
